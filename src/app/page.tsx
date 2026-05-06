@@ -12,7 +12,7 @@ const pages = [
     subtitle: "Tras la huella del León",
     tag: "CRÓNICA PRINCIPAL // ED. 01",
     description: "48 horas con los centinelas de Los Alerces. Un seguimiento visual a la familia de pumas que domina la alta montaña.",
-    image: "/puma-cover.jpg", // The powerful Patagonia Puma image you saved
+    image: "https://images.unsplash.com/photo-1482192505345-5655af888cc4?q=80&w=2070", // Cinematographic cabin in forest/mountain (Unsplash)
     bgClass: "bg-zorro-dark",
     textColor: "text-zorro-white"
   },

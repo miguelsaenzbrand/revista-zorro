@@ -69,6 +69,7 @@ export default function Lienzo({
   const [panel, setPanel] = useState<null | "web" | "texto">(modo === "collage" ? "web" : null);
   const [textoNuevo, setTextoNuevo] = useState("");
   const [aviso, setAviso] = useState<string | null>(null);
+  const [cargando, setCargando] = useState(false);
   const [estadoUI, setEstadoUI] = useState({ puedeDeshacer: false, haySeleccion: false });
   // Los dibujos viven en refs (para que sea rápido); esto avisa a los botones.
   const refrescar = () =>
@@ -277,10 +278,22 @@ export default function Lienzo({
     refrescar();
   }
 
-  async function agregarImagen(src: string) {
+  /** Carga una foto. Si la de la web no deja usarse en el lienzo, la pide a través del sitio. */
+  async function traerImagen(src: string): Promise<{ src: string; im: HTMLImageElement }> {
     try {
-      setAviso(null);
-      const im = await cargarImagen(src);
+      return { src, im: await cargarImagen(src) };
+    } catch (e) {
+      if (!/^https?:\/\//.test(src)) throw e;
+      const local = `/api/fotos/imagen?u=${encodeURIComponent(src)}`;
+      return { src: local, im: await cargarImagen(local) };
+    }
+  }
+
+  async function agregarImagen(original: string) {
+    setAviso(null);
+    setCargando(true);
+    try {
+      const { src, im } = await traerImagen(original);
       imagenes.current.set(src, im);
       const escala = Math.min(1, 760 / Math.max(im.naturalWidth, im.naturalHeight));
       const w = im.naturalWidth * escala;
@@ -292,8 +305,11 @@ export default function Lienzo({
       setHerr("mover");
       dibujar();
       refrescar();
+      canvasRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch {
-      setAviso("No se pudo cargar esa imagen.");
+      setAviso("No se pudo cargar esa imagen. Probá con otra.");
+    } finally {
+      setCargando(false);
     }
   }
 
@@ -449,6 +465,7 @@ export default function Lienzo({
         <div className="bg-white/60 rounded-2xl p-3 max-h-80 overflow-y-auto">
           <BuscadorFotos
             onElegir={(f) => {
+              setPanel(null);
               agregarImagen(f.grande);
               onCredito({ autor: f.autor, url: f.autorUrl });
             }}
@@ -456,6 +473,7 @@ export default function Lienzo({
         </div>
       )}
 
+      {cargando && <p className="text-sm text-tinta/60">Pegando la foto en la hoja…</p>}
       {aviso && <p className="text-sm text-[#E91E8C]">{aviso}</p>}
 
       <div className="mx-auto max-w-[min(100%,calc((100dvh-220px)*0.8))]">

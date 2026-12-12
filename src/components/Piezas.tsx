@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, Trash2, X } from "lucide-react";
+import { Globe, Pencil, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BUCKET, fechaCorta, NOMBRES_TIPO, supabase, urlImagen, type Pieza } from "@/lib/zorro";
 
@@ -53,12 +53,14 @@ export function Visor({
   onCerrar,
   onCambio,
   onBorrada,
+  onEditar,
 }: {
   pieza: Pieza;
   miId?: string | null;
   onCerrar: () => void;
   onCambio?: (p: Pieza) => void;
   onBorrada?: (id: string) => void;
+  onEditar?: (p: Pieza) => void;
 }) {
   const img = urlImagen(pieza.imagen);
   const mia = miId === pieza.autor;
@@ -140,6 +142,15 @@ export function Visor({
 
             {mia && (
               <div className="flex flex-wrap gap-3 pt-4 border-t border-tinta/10">
+                {onEditar && (
+                  <button
+                    type="button"
+                    onClick={() => onEditar(pieza)}
+                    className="rounded-full px-5 h-11 text-sm font-bold flex items-center gap-2 bg-white border border-tinta/15 hover:border-tinta"
+                  >
+                    <Pencil size={16} /> Editar
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={ocupado}

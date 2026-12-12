@@ -6,10 +6,13 @@ import {
   achicarImagen,
   NOMBRES_TIPO,
   SELECCION_PIEZA,
+  BUCKET,
   subirImagen,
   supabase,
+  urlImagen,
   type Credito,
   type Disparador,
+  type Escena,
   type Perfil,
   type Pieza,
   type TipoPieza,
@@ -19,7 +22,10 @@ import Lienzo, { type Exportar } from "./Lienzo";
 
 type FotoElegida =
   | { de: "propia"; archivo: Blob; vista: string }
-  | { de: "web"; url: string; credito: Credito };
+  | { de: "web"; url: string; credito: Credito }
+  | { de: "guardada"; imagen: string; credito: Credito[] | null };
+
+const esDelAlmacen = (imagen: string | null): imagen is string => Boolean(imagen && !/^https?:\/\//.test(imagen));
 
 function mensajeDeError(e: unknown) {
   if (e instanceof DOMException && e.name === "SecurityError")
@@ -33,22 +39,27 @@ export default function Editor({
   tipo,
   disparador,
   perfil,
+  pieza,
   onCerrar,
   onGuardada,
 }: {
   tipo: TipoPieza;
   disparador: Disparador | null;
   perfil: Perfil;
+  /** Si viene, se edita esta pieza en vez de crear una nueva. */
+  pieza?: Pieza;
   onCerrar: () => void;
   onGuardada: (p: Pieza) => void;
 }) {
-  const [titulo, setTitulo] = useState("");
-  const [texto, setTexto] = useState("");
-  const [foto, setFoto] = useState<FotoElegida | null>(null);
+  const [titulo, setTitulo] = useState(pieza?.titulo ?? "");
+  const [texto, setTexto] = useState(pieza?.texto ?? "");
+  const [foto, setFoto] = useState<FotoElegida | null>(
+    pieza?.tipo === "foto" && pieza.imagen ? { de: "guardada", imagen: pieza.imagen, credito: pieza.credito } : null,
+  );
   const [buscandoWeb, setBuscandoWeb] = useState(false);
-  const [creditos, setCreditos] = useState<Credito[]>([]);
+  const [creditos, setCreditos] = useState<Credito[]>(pieza?.credito ?? []);
   const [conDisparador, setConDisparador] = useState(Boolean(disparador));
-  const [publica, setPublica] = useState(false);
+  const [publica, setPublica] = useState(pieza?.publica ?? false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saliendo, setSaliendo] = useState(false);
@@ -56,7 +67,19 @@ export default function Editor({
   const archivoRef = useRef<HTMLInputElement>(null);
 
   const conLienzo = tipo === "dibujo" || tipo === "collage";
-  const empezado = Boolean(titulo || texto || foto || conLienzo);
+  const empezado = Boolean(pieza || titulo || texto || foto || conLienzo);
+
+  /** Sube las fotos del collage que solo existen en esta compu, para poder reabrirlo después. */
+  async function subirEscena(escena: Escena): Promise<Escena> {
+    const elementos = await Promise.all(
+      escena.elementos.map(async (e) => {
+        if (e.t !== "img" || !/^(blob:|data:)/.test(e.src)) return e;
+        const archivo = await (await fetch(e.src)).blob();
+        return { ...e, src: urlImagen(await subirImagen(archivo, perfil.id))! };
+      }),
+    );
+    return { ...escena, elementos };
+  }
 
   async function guardar() {
     setGuardando(true);
@@ -64,11 +87,15 @@ export default function Editor({
     try {
       let imagen: string | null = null;
       let credito: Credito[] | null = null;
+      let escena: Escena | null = null;
 
       if (tipo === "texto" && !texto.trim()) throw new Error("Todavía no escribiste nada.");
       if (tipo === "foto") {
         if (!foto) throw new Error("Falta elegir la foto.");
-        if (foto.de === "web") {
+        if (foto.de === "guardada") {
+          imagen = foto.imagen;
+          credito = foto.credito;
+        } else if (foto.de === "web") {
           imagen = foto.url;
           credito = [foto.credito];
         } else {
@@ -77,24 +104,33 @@ export default function Editor({
       }
       if (conLienzo) {
         if (!exportar.current) throw new Error("El lienzo no está listo.");
-        imagen = await subirImagen(await exportar.current(), perfil.id);
+        const hecho = await exportar.current();
+        escena = await subirEscena(hecho.escena);
+        imagen = await subirImagen(hecho.imagen, perfil.id);
         credito = creditos.length ? creditos : null;
       }
 
-      const { data, error } = await supabase
-        .from("piezas")
-        .insert({
-          tipo,
-          titulo: titulo.trim() || null,
-          texto: texto.trim() || null,
-          imagen,
-          credito,
-          publica,
-          disparador: conDisparador && disparador ? disparador.id : null,
-        })
-        .select(SELECCION_PIEZA)
-        .single();
+      const campos = {
+        titulo: titulo.trim() || null,
+        texto: texto.trim() || null,
+        imagen,
+        credito,
+        escena,
+        publica,
+      };
+      const { data, error } = pieza
+        ? await supabase.from("piezas").update(campos).eq("id", pieza.id).select(SELECCION_PIEZA).single()
+        : await supabase
+            .from("piezas")
+            .insert({ ...campos, tipo, disparador: conDisparador && disparador ? disparador.id : null })
+            .select(SELECCION_PIEZA)
+            .single();
       if (error) throw error;
+
+      // Si la imagen cambió, la vieja ya no hace falta
+      if (pieza && esDelAlmacen(pieza.imagen) && pieza.imagen !== imagen) {
+        await supabase.storage.from(BUCKET).remove([pieza.imagen]);
+      }
       onGuardada(data as unknown as Pieza);
     } catch (e) {
       setError(mensajeDeError(e));
@@ -138,7 +174,7 @@ export default function Editor({
                 <button type="button" className="underline" onClick={() => setSaliendo(false)}>Seguir</button>
               </span>
             ) : (
-              <span className="text-[11px] uppercase tracking-[0.35em] font-bold truncate">{NOMBRES_TIPO[tipo]}</span>
+              <span className="text-[11px] uppercase tracking-[0.35em] font-bold truncate">{pieza ? `Editando · ${NOMBRES_TIPO[tipo]}` : NOMBRES_TIPO[tipo]}</span>
             )}
           </div>
           <button
@@ -153,7 +189,11 @@ export default function Editor({
       </div>
 
       <div className="max-w-4xl mx-auto px-4 py-6 space-y-6 pb-24">
-        {disparador && (
+        {pieza?.disparadores?.texto && (
+          <p className="font-serif italic text-xl leading-snug text-tinta/60">{pieza.disparadores.texto}</p>
+        )}
+
+        {!pieza && disparador && (
           <label className="flex gap-3 items-start cursor-pointer select-none">
             <input
               type="checkbox"
@@ -176,12 +216,16 @@ export default function Editor({
               <div className="space-y-2">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={foto.de === "web" ? foto.url : foto.vista}
+                  src={foto.de === "web" ? foto.url : foto.de === "guardada" ? urlImagen(foto.imagen)! : foto.vista}
                   alt=""
                   className="w-full max-h-[60vh] object-contain rounded-sm bg-tinta/5"
                 />
                 <div className="flex justify-between text-xs text-tinta/50">
-                  <span>{foto.de === "web" ? `Foto de ${foto.credito.autor} en Unsplash` : "Tu foto"}</span>
+                  <span>{foto.de === "web"
+                      ? `Foto de ${foto.credito.autor} en Unsplash`
+                      : foto.de === "guardada" && foto.credito?.length
+                        ? `Foto de ${foto.credito[0].autor} en Unsplash`
+                        : "Tu foto"}</span>
                   <button type="button" className="underline" onClick={() => setFoto(null)}>Cambiar</button>
                 </div>
               </div>
@@ -234,6 +278,7 @@ export default function Editor({
         {conLienzo && (
           <Lienzo
             modo={tipo}
+            inicial={pieza ? { escena: pieza.escena, imagen: pieza.imagen } : undefined}
             exportar={exportar}
             onCredito={(c) => setCreditos((cs) => (cs.some((x) => x.url === c.url) ? cs : [...cs, c]))}
           />

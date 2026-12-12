@@ -2,7 +2,7 @@
 
 import { Eraser, Globe, ImagePlus, Move, Pencil, Scissors, Trash2, Type, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import { cargarImagen, type Credito } from "@/lib/zorro";
+import { achicarImagen, cargarImagen, urlImagen, type Credito, type Escena, type ElementoEscena } from "@/lib/zorro";
 import BuscadorFotos from "./BuscadorFotos";
 
 // Lienzo para dibujar y hacer collage. Todo se dibuja en una hoja fija de
@@ -12,10 +12,9 @@ const W = 1200;
 const H = 1500;
 const MANIJA = 44;
 
-type Trazo = { t: "trazo"; color: string; ancho: number; pts: number[] };
-type Img = { t: "img"; src: string; x: number; y: number; w: number; h: number };
-type Txt = { t: "txt"; texto: string; x: number; y: number; tam: number; color: string };
-type Elemento = Trazo | Img | Txt;
+type Elemento = ElementoEscena;
+type Img = Extract<Elemento, { t: "img" }>;
+type Txt = Extract<Elemento, { t: "txt" }>;
 type Herramienta = "lapiz" | "mover" | "goma" | "tijera";
 type Gesto =
   | { modo: "trazo" }
@@ -23,12 +22,23 @@ type Gesto =
   | { modo: "arrastrar"; dx: number; dy: number; foto: Elemento[] | null }
   | { modo: "escalar"; foto: Elemento[] | null };
 
-export type Exportar = () => Promise<Blob>;
+export type Exportar = () => Promise<{ imagen: Blob; escena: Escena }>;
 
 const COLORES = ["#141414", "#F4F1EA", "#00C853", "#E91E8C", "#00A8C6", "#FF6D00", "#FFD600", "#7C4DFF"];
 const FONDOS = ["#F4F1EA", "#FFFFFF", "#E9DCC4", "#141414"];
 const ANCHOS = [5, 14, 36];
 const fuente = (tam: number) => `italic ${tam}px "Times New Roman", Georgia, serif`;
+
+/** Carga una foto. Si la de la web no deja usarse en el lienzo, la pide a través del sitio. */
+async function traerImagen(src: string): Promise<{ src: string; im: HTMLImageElement }> {
+  try {
+    return { src, im: await cargarImagen(src) };
+  } catch (e) {
+    if (!/^https?:\/\//.test(src)) throw e;
+    const local = `/api/fotos/imagen?u=${encodeURIComponent(src)}`;
+    return { src: local, im: await cargarImagen(local) };
+  }
+}
 
 function caja(ctx: CanvasRenderingContext2D, e: Elemento) {
   if (e.t === "img") return { x: e.x, y: e.y, w: e.w, h: e.h };
@@ -50,14 +60,17 @@ export default function Lienzo({
   modo,
   exportar,
   onCredito,
+  inicial,
 }: {
   modo: "dibujo" | "collage";
   exportar: Ref<Exportar>;
   onCredito: (c: Credito) => void;
+  /** Para editar: lo que ya estaba guardado. */
+  inicial?: { escena: Escena | null; imagen: string | null };
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const archivoRef = useRef<HTMLInputElement>(null);
-  const elementos = useRef<Elemento[]>([]);
+  const elementos = useRef<Elemento[]>(inicial?.escena?.elementos.map((e) => ({ ...e })) ?? []);
   const historial = useRef<Elemento[][]>([]);
   const imagenes = useRef(new Map<string, HTMLImageElement>());
   const sel = useRef<number | null>(null);
@@ -67,8 +80,8 @@ export default function Lienzo({
   const [herr, setHerr] = useState<Herramienta>(modo === "dibujo" ? "lapiz" : "mover");
   const [color, setColor] = useState(COLORES[0]);
   const [ancho, setAncho] = useState(ANCHOS[1]);
-  const [fondo, setFondo] = useState(FONDOS[0]);
-  const [panel, setPanel] = useState<null | "web" | "texto">(modo === "collage" ? "web" : null);
+  const [fondo, setFondo] = useState(inicial?.escena?.fondo ?? FONDOS[0]);
+  const [panel, setPanel] = useState<null | "web" | "texto">(modo === "collage" && !inicial ? "web" : null);
   const [textoNuevo, setTextoNuevo] = useState("");
   const [aviso, setAviso] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
@@ -170,13 +183,47 @@ export default function Lienzo({
       try {
         const blob = await new Promise<Blob | null>((ok) => canvasRef.current!.toBlob(ok, "image/jpeg", 0.9));
         if (!blob) throw new Error("No se pudo guardar el lienzo.");
-        return blob;
+        const redondo = (n: number) => Math.round(n * 10) / 10;
+        const escena: Escena = {
+          fondo,
+          elementos: elementos.current.map((e) => (e.t === "trazo" ? { ...e, pts: e.pts.map(redondo) } : { ...e })),
+        };
+        return { imagen: blob, escena };
       } finally {
         dibujar();
       }
     },
-    [dibujar],
+    [dibujar, fondo],
   );
+
+  // Al editar: cargar las fotos de lo guardado. Si no se guardaron sus partes
+  // (piezas viejas), la imagen entera queda como base.
+  useEffect(() => {
+    if (!inicial) return;
+    let vivo = true;
+    if (!inicial.escena && inicial.imagen) {
+      const url = urlImagen(inicial.imagen)!;
+      elementos.current = [{ t: "img", src: url, x: 0, y: 0, w: W, h: H }];
+    }
+    elementos.current.forEach((e, i) => {
+      if (e.t !== "img") return;
+      traerImagen(e.src)
+        .then(({ src, im }) => {
+          if (!vivo) return;
+          imagenes.current.set(src, im);
+          const actual = elementos.current[i];
+          if (actual?.t === "img" && actual.src === e.src) elementos.current[i] = { ...actual, src };
+          dibujar();
+        })
+        .catch(() => vivo && setAviso("Una de las fotos guardadas no se pudo cargar."));
+    });
+    dibujar();
+    return () => {
+      vivo = false;
+    };
+    // Solo al abrir
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const copia = () => elementos.current.map((e) => ({ ...e }));
   function guardarHistorial(foto: Elemento[] = copia()) {
@@ -390,17 +437,6 @@ export default function Lienzo({
     }
   }
 
-  /** Carga una foto. Si la de la web no deja usarse en el lienzo, la pide a través del sitio. */
-  async function traerImagen(src: string): Promise<{ src: string; im: HTMLImageElement }> {
-    try {
-      return { src, im: await cargarImagen(src) };
-    } catch (e) {
-      if (!/^https?:\/\//.test(src)) throw e;
-      const local = `/api/fotos/imagen?u=${encodeURIComponent(src)}`;
-      return { src: local, im: await cargarImagen(local) };
-    }
-  }
-
   async function agregarImagen(original: string) {
     setAviso(null);
     setCargando(true);
@@ -513,7 +549,7 @@ export default function Lienzo({
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) agregarImagen(URL.createObjectURL(f));
+            if (f) achicarImagen(f).then((b) => agregarImagen(URL.createObjectURL(b)), () => setAviso("No se pudo abrir esa foto."));
             e.target.value = "";
           }}
         />

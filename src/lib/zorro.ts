@@ -22,6 +22,13 @@ export type Perfil = { id: string; usuario: string; nombre: string; color: strin
 export type Disparador = { id: number; texto: string; tipo: TipoDisparador; autor: string | null };
 export type Credito = { autor: string; url: string };
 
+/** Las partes de un dibujo o collage, para poder reabrirlo y seguir editándolo. */
+export type ElementoEscena =
+  | { t: "trazo"; color: string; ancho: number; pts: number[] }
+  | { t: "img"; src: string; x: number; y: number; w: number; h: number }
+  | { t: "txt"; texto: string; x: number; y: number; tam: number; color: string };
+export type Escena = { fondo: string; elementos: ElementoEscena[] };
+
 export type Pieza = {
   id: string;
   autor: string;
@@ -31,6 +38,7 @@ export type Pieza = {
   texto: string | null;
   imagen: string | null;
   credito: Credito[] | null;
+  escena: Escena | null;
   publica: boolean;
   creado: string;
   perfiles: Pick<Perfil, "nombre" | "color" | "usuario"> | null;
@@ -69,7 +77,11 @@ export async function achicarImagen(archivo: File, maximo = 2000): Promise<Blob>
     lienzo.height = Math.round(img.naturalHeight * escala);
     lienzo.getContext("2d")!.drawImage(img, 0, 0, lienzo.width, lienzo.height);
     return await new Promise<Blob>((ok, mal) =>
-      lienzo.toBlob((b) => (b ? ok(b) : mal(new Error("No se pudo preparar la foto"))), "image/jpeg", 0.86),
+      lienzo.toBlob(
+        (b) => (b ? ok(b) : mal(new Error("No se pudo preparar la foto"))),
+        archivo.type === "image/png" ? "image/png" : "image/jpeg", // los PNG conservan la transparencia
+        0.86,
+      ),
     );
   } finally {
     URL.revokeObjectURL(urlLocal);

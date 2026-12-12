@@ -33,6 +33,7 @@ create table if not exists public.piezas (
   creado      timestamptz not null default now()
 );
 create index if not exists piezas_creado on public.piezas (creado desc);
+alter table public.piezas add column if not exists escena jsonb;
 
 -- Perfil automático para cada usuario nuevo
 create or replace function public.crear_perfil() returns trigger

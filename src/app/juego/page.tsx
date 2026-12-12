@@ -34,6 +34,7 @@ export default function Juego() {
   const [filtro, setFiltro] = useState<string>("todos");
   const [creando, setCreando] = useState<TipoPieza | null>(null);
   const [abierta, setAbierta] = useState<Pieza | null>(null);
+  const [editando, setEditando] = useState<Pieza | null>(null);
   const [proponiendo, setProponiendo] = useState(false);
   const [propuesta, setPropuesta] = useState("");
   const [listo, setListo] = useState(false);
@@ -232,7 +233,22 @@ export default function Juego() {
         />
       )}
 
-      {abierta && (
+      {editando && (
+        <Editor
+          tipo={editando.tipo}
+          pieza={editando}
+          disparador={null}
+          perfil={perfil}
+          onCerrar={() => setEditando(null)}
+          onGuardada={(p) => {
+            setPiezas((ps) => ps.map((x) => (x.id === p.id ? p : x)));
+            setEditando(null);
+            setAbierta(p);
+          }}
+        />
+      )}
+
+      {abierta && !editando && (
         <Visor
           pieza={abierta}
           miId={perfil.id}
@@ -241,6 +257,7 @@ export default function Juego() {
             setPiezas((ps) => ps.map((x) => (x.id === p.id ? p : x)));
             setAbierta(p);
           }}
+          onEditar={(p) => setEditando(p)}
           onBorrada={(id) => {
             setPiezas((ps) => ps.filter((x) => x.id !== id));
             setAbierta(null);

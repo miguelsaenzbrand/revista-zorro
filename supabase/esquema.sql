@@ -48,6 +48,7 @@ create table public.piezas (
   texto       text,
   imagen      text,   -- ruta en el almacenamiento, o URL de Unsplash
   credito     jsonb,  -- [{ "autor": "...", "url": "..." }] fotos de Unsplash usadas
+  escena      jsonb,  -- partes de un dibujo o collage, para reabrirlo y seguir editando
   publica     boolean not null default false,
   creado      timestamptz not null default now()
 );

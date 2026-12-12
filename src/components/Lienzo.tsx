@@ -1,6 +1,6 @@
 "use client";
 
-import { Eraser, Globe, ImagePlus, Move, Pencil, Trash2, Type, Undo2 } from "lucide-react";
+import { Eraser, Globe, ImagePlus, Move, Pencil, Scissors, Trash2, Type, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { cargarImagen, type Credito } from "@/lib/zorro";
 import BuscadorFotos from "./BuscadorFotos";
@@ -16,9 +16,10 @@ type Trazo = { t: "trazo"; color: string; ancho: number; pts: number[] };
 type Img = { t: "img"; src: string; x: number; y: number; w: number; h: number };
 type Txt = { t: "txt"; texto: string; x: number; y: number; tam: number; color: string };
 type Elemento = Trazo | Img | Txt;
-type Herramienta = "lapiz" | "mover" | "goma";
+type Herramienta = "lapiz" | "mover" | "goma" | "tijera";
 type Gesto =
   | { modo: "trazo" }
+  | { modo: "tijera" }
   | { modo: "arrastrar"; dx: number; dy: number; foto: Elemento[] | null }
   | { modo: "escalar"; foto: Elemento[] | null };
 
@@ -61,6 +62,7 @@ export default function Lienzo({
   const imagenes = useRef(new Map<string, HTMLImageElement>());
   const sel = useRef<number | null>(null);
   const gesto = useRef<Gesto | null>(null);
+  const lazo = useRef<number[] | null>(null);
 
   const [herr, setHerr] = useState<Herramienta>(modo === "dibujo" ? "lapiz" : "mover");
   const [color, setColor] = useState(COLORES[0]);
@@ -120,6 +122,23 @@ export default function Lienzo({
           g.textBaseline = "top";
           e.texto.split("\n").forEach((l, i) => g.fillText(l, e.x, e.y + i * e.tam * 1.15));
         }
+      }
+
+      // La línea de la tijera mientras se recorta
+      const l = lazo.current;
+      if (conSeleccion && l && l.length >= 4) {
+        g.save();
+        g.beginPath();
+        g.moveTo(l[0], l[1]);
+        for (let k = 2; k < l.length; k += 2) g.lineTo(l[k], l[k + 1]);
+        g.closePath();
+        g.fillStyle = "rgba(0, 200, 83, 0.12)";
+        g.fill();
+        g.strokeStyle = "#00C853";
+        g.lineWidth = 4;
+        g.setLineDash([12, 8]);
+        g.stroke();
+        g.restore();
       }
 
       const s = sel.current !== null ? elementos.current[sel.current] : null;
@@ -191,6 +210,14 @@ export default function Lienzo({
     ev.currentTarget.setPointerCapture(ev.pointerId);
     const p = punto(ev);
 
+    if (herr === "tijera") {
+      lazo.current = [p.x, p.y];
+      sel.current = null;
+      gesto.current = { modo: "tijera" };
+      dibujar();
+      return;
+    }
+
     if (herr === "lapiz") {
       guardarHistorial();
       elementos.current.push({ t: "trazo", color, ancho, pts: [p.x, p.y] });
@@ -251,6 +278,12 @@ export default function Lienzo({
       return;
     }
 
+    if (g.modo === "tijera") {
+      lazo.current?.push(p.x, p.y);
+      dibujar();
+      return;
+    }
+
     if (g.foto) {
       guardarHistorial(g.foto);
       gesto.current = { ...g, foto: null };
@@ -274,8 +307,87 @@ export default function Lienzo({
   }
 
   function alSoltar() {
+    const eraTijera = gesto.current?.modo === "tijera";
     gesto.current = null;
+    if (eraTijera) {
+      const pts = lazo.current;
+      lazo.current = null;
+      recortar(pts);
+      return;
+    }
     refrescar();
+  }
+
+  /** Recorta la foto que quedó dentro de la vuelta dibujada con la tijera. */
+  async function recortar(pts: number[] | null) {
+    dibujar();
+    setAviso(null);
+    if (!pts || pts.length < 12) {
+      setAviso("Dibujá una vuelta entera alrededor de lo que te querés quedar.");
+      return;
+    }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cx = 0, cy = 0;
+    for (let k = 0; k < pts.length; k += 2) {
+      x0 = Math.min(x0, pts[k]); x1 = Math.max(x1, pts[k]);
+      y0 = Math.min(y0, pts[k + 1]); y1 = Math.max(y1, pts[k + 1]);
+      cx += pts[k]; cy += pts[k + 1];
+    }
+    cx /= pts.length / 2;
+    cy /= pts.length / 2;
+
+    // La foto a recortar: la que está debajo del centro de la vuelta (la de más arriba)
+    const dentro = (e: Img) => cx >= e.x && cx <= e.x + e.w && cy >= e.y && cy <= e.y + e.h;
+    let i: number | null = null;
+    for (let k = elementos.current.length - 1; k >= 0; k--) {
+      const e = elementos.current[k];
+      if (e.t === "img" && dentro(e)) {
+        i = k;
+        break;
+      }
+    }
+    const e = i !== null ? elementos.current[i] : null;
+    const im = e?.t === "img" ? imagenes.current.get(e.src) : undefined;
+    if (i === null || !e || e.t !== "img" || !im) {
+      setAviso("La tijera corta fotos: dibujá la vuelta encima de una.");
+      return;
+    }
+
+    const bx0 = Math.max(x0, e.x), by0 = Math.max(y0, e.y);
+    const bx1 = Math.min(x1, e.x + e.w), by1 = Math.min(y1, e.y + e.h);
+    if (bx1 - bx0 < 12 || by1 - by0 < 12) {
+      setAviso("El recorte quedó muy chiquito. Probá con una vuelta más grande.");
+      return;
+    }
+
+    // Se recorta con la resolución original de la foto (con un tope, para que no pese tanto)
+    const escala = Math.min(im.naturalWidth / e.w, 2000 / Math.max(bx1 - bx0, by1 - by0));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round((bx1 - bx0) * escala));
+    c.height = Math.max(1, Math.round((by1 - by0) * escala));
+    const g = c.getContext("2d")!;
+    g.scale(escala, escala);
+    g.translate(-bx0, -by0);
+    g.beginPath();
+    g.moveTo(pts[0], pts[1]);
+    for (let k = 2; k < pts.length; k += 2) g.lineTo(pts[k], pts[k + 1]);
+    g.closePath();
+    g.clip();
+    g.drawImage(im, e.x, e.y, e.w, e.h);
+
+    try {
+      const src = c.toDataURL("image/png");
+      const recorte = await cargarImagen(src);
+      imagenes.current.set(src, recorte);
+      guardarHistorial();
+      elementos.current.splice(i, 1);
+      elementos.current.push({ t: "img", src, x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0 });
+      sel.current = elementos.current.length - 1;
+      setHerr("mover");
+      dibujar();
+      refrescar();
+    } catch {
+      setAviso("Esta foto no se deja recortar. Probá con otra.");
+    }
   }
 
   /** Carga una foto. Si la de la web no deja usarse en el lienzo, la pide a través del sitio. */
@@ -371,6 +483,9 @@ export default function Lienzo({
         </button>
         <button type="button" className={boton(herr === "goma")} onClick={() => elegirHerramienta("goma")}>
           <Eraser size={20} /> Borrar
+        </button>
+        <button type="button" className={boton(herr === "tijera")} onClick={() => elegirHerramienta("tijera")}>
+          <Scissors size={20} /> Recortar
         </button>
         <span className="w-px h-10 bg-tinta/10 mx-1" />
         <button type="button" className={boton(false)} onClick={() => archivoRef.current?.click()}>
@@ -486,7 +601,7 @@ export default function Lienzo({
           onPointerUp={alSoltar}
           onPointerCancel={alSoltar}
           className={`w-full h-auto rounded-sm shadow-[0_1px_0_rgba(0,0,0,0.05),0_10px_40px_-10px_rgba(0,0,0,0.25)] ${
-            herr === "lapiz" ? "cursor-crosshair" : herr === "goma" ? "cursor-pointer" : "cursor-move"
+            herr === "lapiz" || herr === "tijera" ? "cursor-crosshair" : herr === "goma" ? "cursor-pointer" : "cursor-move"
           }`}
           style={{ touchAction: "none" }}
         />
@@ -495,7 +610,9 @@ export default function Lienzo({
             ? "Tocá algo para moverlo. El cuadradito verde de la esquina lo agranda o achica."
             : herr === "goma"
               ? "Tocá un trazo, una foto o un texto para sacarlo."
-              : "Dibujá con el dedo, el lápiz o el mouse."}
+              : herr === "tijera"
+                ? "Dibujá una vuelta alrededor de la parte de la foto que te querés quedar. Lo de afuera se va (Deshacer lo trae de vuelta)."
+                : "Dibujá con el dedo, el lápiz o el mouse."}
         </p>
       </div>
     </div>

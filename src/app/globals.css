@@ -9,15 +9,20 @@
 @theme {
   --color-zorro-dark: #050505;
   --color-zorro-white: #f9f9f9;
-  
+
+  /* El espacio de juego: papel y tinta */
+  --color-papel: #F4F1EA;
+  --color-tinta: #141414;
+
   /* Current Edition Color - Change this variable to swap colors */
   --color-accent: var(--accent-green);
-  
-  --font-serif: "Times New Roman", Georgia, serif;
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-instrument), "Times New Roman", Georgia, serif;
 }
 
 body {
   background-color: var(--color-zorro-dark);
   color: var(--color-zorro-white);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-sans);
 }

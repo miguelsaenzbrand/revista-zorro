@@ -1,6 +1,6 @@
 "use client";
 
-import { Eraser, Globe, ImagePlus, Move, Pencil, Scissors, Trash2, Type, Undo2 } from "lucide-react";
+import { BringToFront, Eraser, Globe, ImagePlus, Move, Pencil, Scissors, SendToBack, Trash2, Type, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { achicarImagen, cargarImagen, urlImagen, type Credito, type Escena, type ElementoEscena } from "@/lib/zorro";
 import BuscadorFotos from "./BuscadorFotos";
@@ -20,7 +20,8 @@ type Gesto =
   | { modo: "trazo" }
   | { modo: "tijera" }
   | { modo: "arrastrar"; dx: number; dy: number; foto: Elemento[] | null }
-  | { modo: "escalar"; foto: Elemento[] | null };
+  | { modo: "escalar"; foto: Elemento[] | null; cx: number; cy: number; d0: number; w0: number; h0: number; tam0: number }
+  | { modo: "rotar"; foto: Elemento[] | null; cx: number; cy: number; a0: number; rot0: number };
 
 export type Exportar = () => Promise<{ imagen: Blob; escena: Escena }>;
 
@@ -38,6 +39,33 @@ async function traerImagen(src: string): Promise<{ src: string; im: HTMLImageEle
     const local = `/api/fotos/imagen?u=${encodeURIComponent(src)}`;
     return { src: local, im: await cargarImagen(local) };
   }
+}
+
+/** Centro, tamaño y giro de una foto o texto. */
+function marco(ctx: CanvasRenderingContext2D, e: Img | Txt) {
+  const b = caja(ctx, e);
+  return { ...b, cx: b.x + b.w / 2, cy: b.y + b.h / 2, rot: e.rot ?? 0 };
+}
+type Marco = ReturnType<typeof marco>;
+
+/** Un punto de la hoja, visto desde el centro de un elemento (sin su giro). */
+function aLocal(m: Marco, px: number, py: number) {
+  const dx = px - m.cx, dy = py - m.cy;
+  const c = Math.cos(-m.rot), s = Math.sin(-m.rot);
+  return { x: dx * c - dy * s, y: dx * s + dy * c };
+}
+function aHoja(m: Marco, lx: number, ly: number) {
+  const c = Math.cos(m.rot), s = Math.sin(m.rot);
+  return { x: m.cx + lx * c - ly * s, y: m.cy + lx * s + ly * c };
+}
+
+/** Que nada se pierda afuera del papel: el centro siempre queda adentro. */
+function limitar<T extends Img | Txt>(ctx: CanvasRenderingContext2D, e: T): T {
+  const b = caja(ctx, e);
+  const M = 60;
+  const cx = Math.min(W - M, Math.max(M, b.x + b.w / 2));
+  const cy = Math.min(H - M, Math.max(M, b.y + b.h / 2));
+  return { ...e, x: cx - b.w / 2, y: cy - b.h / 2 };
 }
 
 function caja(ctx: CanvasRenderingContext2D, e: Elemento) {
@@ -85,15 +113,32 @@ export default function Lienzo({
   const [textoNuevo, setTextoNuevo] = useState("");
   const [aviso, setAviso] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
-  const [estadoUI, setEstadoUI] = useState({ puedeDeshacer: false, haySeleccion: false });
+  const [estadoUI, setEstadoUI] = useState({
+    puedeDeshacer: false,
+    haySeleccion: false,
+    puedeAdelante: false,
+    puedeAtras: false,
+  });
   // Los dibujos viven en refs (para que sea rápido); esto avisa a los botones.
-  const refrescar = () =>
+  const refrescar = () => {
+    const i = sel.current;
+    const n = elementos.current.length;
     setEstadoUI({
       puedeDeshacer: historial.current.length > 0,
-      haySeleccion: sel.current !== null && elementos.current[sel.current]?.t !== "trazo",
+      haySeleccion: i !== null && elementos.current[i]?.t !== "trazo",
+      puedeAdelante: i !== null && i < n - 1,
+      puedeAtras: i !== null && i > 0,
     });
+  };
 
   const ctx = () => canvasRef.current!.getContext("2d")!;
+
+  /** Las manijas se ven del mismo tamaño en el celu y en la compu. */
+  const tamManija = useCallback(() => {
+    const r = canvasRef.current?.getBoundingClientRect();
+    const f = r && r.width ? W / r.width : 1;
+    return Math.max(MANIJA, 30 * f);
+  }, []);
 
   const dibujar = useCallback(
     (conSeleccion = true) => {
@@ -126,14 +171,21 @@ export default function Lienzo({
           }
           g.lineTo(p[p.length - 2], p[p.length - 1]);
           g.stroke();
-        } else if (e.t === "img") {
-          const im = imagenes.current.get(e.src);
-          if (im) g.drawImage(im, e.x, e.y, e.w, e.h);
         } else {
-          g.font = fuente(e.tam);
-          g.fillStyle = e.color;
-          g.textBaseline = "top";
-          e.texto.split("\n").forEach((l, i) => g.fillText(l, e.x, e.y + i * e.tam * 1.15));
+          const m = marco(g, e);
+          g.save();
+          g.translate(m.cx, m.cy);
+          g.rotate(m.rot);
+          if (e.t === "img") {
+            const im = imagenes.current.get(e.src);
+            if (im) g.drawImage(im, -m.w / 2, -m.h / 2, m.w, m.h);
+          } else {
+            g.font = fuente(e.tam);
+            g.fillStyle = e.color;
+            g.textBaseline = "top";
+            e.texto.split("\n").forEach((l, i) => g.fillText(l, -m.w / 2, -m.h / 2 + i * e.tam * 1.15));
+          }
+          g.restore();
         }
       }
 
@@ -156,19 +208,39 @@ export default function Lienzo({
 
       const s = sel.current !== null ? elementos.current[sel.current] : null;
       if (conSeleccion && s && s.t !== "trazo") {
-        const b = caja(g, s);
+        const m = marco(g, s);
+        const t = tamManija();
+        const arriba = -m.h / 2 - 6 - t * 1.6;
         g.save();
+        g.translate(m.cx, m.cy);
+        g.rotate(m.rot);
         g.strokeStyle = "#00C853";
         g.lineWidth = 3;
         g.setLineDash([14, 10]);
-        g.strokeRect(b.x - 6, b.y - 6, b.w + 12, b.h + 12);
+        g.strokeRect(-m.w / 2 - 6, -m.h / 2 - 6, m.w + 12, m.h + 12);
         g.setLineDash([]);
+        // Manija para agrandar (esquina) …
         g.fillStyle = "#00C853";
-        g.fillRect(b.x + b.w + 6 - MANIJA / 2, b.y + b.h + 6 - MANIJA / 2, MANIJA, MANIJA);
+        g.fillRect(m.w / 2 + 6 - t / 2, m.h / 2 + 6 - t / 2, t, t);
+        // … y para girar (círculo de arriba)
+        g.beginPath();
+        g.moveTo(0, -m.h / 2 - 6);
+        g.lineTo(0, arriba);
+        g.stroke();
+        g.beginPath();
+        g.arc(0, arriba, t / 2, 0, Math.PI * 2);
+        g.fillStyle = "#FFFFFF";
+        g.fill();
+        g.lineWidth = 4;
+        g.stroke();
+        g.beginPath();
+        g.arc(0, arriba, t / 4, -Math.PI * 0.9, Math.PI * 0.5);
+        g.lineWidth = 3;
+        g.stroke();
         g.restore();
       }
     },
-    [fondo],
+    [fondo, tamManija],
   );
 
   useEffect(() => {
@@ -205,6 +277,9 @@ export default function Lienzo({
       const url = urlImagen(inicial.imagen)!;
       elementos.current = [{ t: "img", src: url, x: 0, y: 0, w: W, h: H }];
     }
+    // Lo que haya quedado afuera del papel en otra versión, vuelve adentro
+    const g = ctx();
+    elementos.current = elementos.current.map((e) => (e.t === "trazo" ? e : limitar(g, e)));
     elementos.current.forEach((e, i) => {
       if (e.t !== "img") return;
       traerImagen(e.src)
@@ -247,10 +322,15 @@ export default function Lienzo({
         }
         continue;
       }
-      const b = caja(g, e);
-      if (x >= b.x - 10 && x <= b.x + b.w + 10 && y >= b.y - 10 && y <= b.y + b.h + 10) return i;
+      if (adentro(g, e, x, y)) return i;
     }
     return null;
+  }
+
+  function adentro(g: CanvasRenderingContext2D, e: Img | Txt, x: number, y: number) {
+    const m = marco(g, e);
+    const l = aLocal(m, x, y);
+    return Math.abs(l.x) <= m.w / 2 + 10 && Math.abs(l.y) <= m.h / 2 + 10;
   }
 
   function alApoyar(ev: React.PointerEvent<HTMLCanvasElement>) {
@@ -286,17 +366,41 @@ export default function Lienzo({
       return;
     }
 
-    // Mover: primero, ¿tocó la manija para agrandar/achicar?
+    // Mover: primero, ¿tocó una manija de lo que está elegido?
+    const g = ctx();
     const actual = sel.current !== null ? elementos.current[sel.current] : null;
     if (actual && actual.t !== "trazo") {
-      const b = caja(ctx(), actual);
-      if (Math.abs(p.x - (b.x + b.w + 6)) < MANIJA && Math.abs(p.y - (b.y + b.h + 6)) < MANIJA) {
-        gesto.current = { modo: "escalar", foto: copia() };
+      const m = marco(g, actual);
+      const l = aLocal(m, p.x, p.y);
+      const t = tamManija();
+      if (Math.abs(l.x - (m.w / 2 + 6)) < t * 0.75 && Math.abs(l.y - (m.h / 2 + 6)) < t * 0.75) {
+        gesto.current = {
+          modo: "escalar",
+          foto: copia(),
+          cx: m.cx,
+          cy: m.cy,
+          d0: Math.max(1, Math.hypot(p.x - m.cx, p.y - m.cy)),
+          w0: m.w,
+          h0: m.h,
+          tam0: actual.t === "txt" ? actual.tam : 0,
+        };
+        return;
+      }
+      if (Math.hypot(l.x, l.y - (-m.h / 2 - 6 - t * 1.6)) < t * 0.75) {
+        gesto.current = {
+          modo: "rotar",
+          foto: copia(),
+          cx: m.cx,
+          cy: m.cy,
+          a0: Math.atan2(p.y - m.cy, p.x - m.cx),
+          rot0: m.rot,
+        };
         return;
       }
     }
 
-    const i = golpe(p.x, p.y, false);
+    // Si se toca lo que ya está elegido, sigue elegido aunque haya algo encima
+    const i = actual && actual.t !== "trazo" && adentro(g, actual, p.x, p.y) ? sel.current : golpe(p.x, p.y, false);
     if (i === null) {
       sel.current = null;
       gesto.current = null;
@@ -304,11 +408,21 @@ export default function Lienzo({
       refrescar();
       return;
     }
-    const foto = copia();
-    const [e] = elementos.current.splice(i, 1);
-    elementos.current.push(e); // lo que se toca pasa adelante
-    sel.current = elementos.current.length - 1;
-    if (e.t !== "trazo") gesto.current = { modo: "arrastrar", dx: p.x - e.x, dy: p.y - e.y, foto };
+    const e = elementos.current[i];
+    sel.current = i;
+    if (e.t !== "trazo") gesto.current = { modo: "arrastrar", dx: p.x - e.x, dy: p.y - e.y, foto: copia() };
+    dibujar();
+    refrescar();
+  }
+
+  /** Lleva lo elegido un lugar más adelante (+1) o más atrás (-1). */
+  function moverCapa(dir: 1 | -1) {
+    const i = sel.current;
+    const lista = elementos.current;
+    if (i === null || i + dir < 0 || i + dir >= lista.length) return;
+    guardarHistorial();
+    [lista[i], lista[i + dir]] = [lista[i + dir], lista[i]];
+    sel.current = i + dir;
     dibujar();
     refrescar();
   }
@@ -339,15 +453,27 @@ export default function Lienzo({
     const e = i !== null ? elementos.current[i] : null;
     if (i === null || !e || e.t === "trazo") return;
 
+    const c = ctx();
     let nuevo: Img | Txt;
     if (g.modo === "arrastrar") {
-      nuevo = { ...e, x: p.x - g.dx, y: p.y - g.dy };
-    } else if (e.t === "img") {
-      const w = Math.max(60, p.x - e.x);
-      nuevo = { ...e, w, h: (w * e.h) / e.w };
+      nuevo = limitar(c, { ...e, x: p.x - g.dx, y: p.y - g.dy });
+    } else if (g.modo === "escalar") {
+      const f = Math.hypot(p.x - g.cx, p.y - g.cy) / g.d0;
+      if (e.t === "img") {
+        const w = Math.max(60, Math.min(W * 3, g.w0 * f));
+        const h = (w * g.h0) / g.w0;
+        nuevo = { ...e, w, h, x: g.cx - w / 2, y: g.cy - h / 2 };
+      } else {
+        const tam = Math.max(18, Math.min(420, g.tam0 * f));
+        const b = caja(c, { ...e, tam });
+        nuevo = { ...e, tam, x: g.cx - b.w / 2, y: g.cy - b.h / 2 };
+      }
     } else {
-      const lineas = e.texto.split("\n").length;
-      nuevo = { ...e, tam: Math.max(18, Math.min(420, (p.y - e.y) / (lineas * 1.15))) };
+      // Girar, con un "imán" suave para que quede derecho
+      let rot = g.rot0 + Math.atan2(p.y - g.cy, p.x - g.cx) - g.a0;
+      const recto = Math.round(rot / (Math.PI / 2)) * (Math.PI / 2);
+      if (Math.abs(rot - recto) < 0.07) rot = recto;
+      nuevo = { ...e, rot };
     }
     elementos.current[i] = nuevo;
     dibujar();
@@ -383,11 +509,11 @@ export default function Lienzo({
     cy /= pts.length / 2;
 
     // La foto a recortar: la que está debajo del centro de la vuelta (la de más arriba)
-    const dentro = (e: Img) => cx >= e.x && cx <= e.x + e.w && cy >= e.y && cy <= e.y + e.h;
+    const c0 = ctx();
     let i: number | null = null;
     for (let k = elementos.current.length - 1; k >= 0; k--) {
       const e = elementos.current[k];
-      if (e.t === "img" && dentro(e)) {
+      if (e.t === "img" && adentro(c0, e, cx, cy)) {
         i = k;
         break;
       }
@@ -399,8 +525,16 @@ export default function Lienzo({
       return;
     }
 
-    const bx0 = Math.max(x0, e.x), by0 = Math.max(y0, e.y);
-    const bx1 = Math.min(x1, e.x + e.w), by1 = Math.min(y1, e.y + e.h);
+    // Caja de la foto (girada) en la hoja
+    const m = marco(c0, e);
+    const esquinas = [
+      aHoja(m, -m.w / 2, -m.h / 2), aHoja(m, m.w / 2, -m.h / 2),
+      aHoja(m, m.w / 2, m.h / 2), aHoja(m, -m.w / 2, m.h / 2),
+    ];
+    const bx0 = Math.max(x0, Math.min(...esquinas.map((q) => q.x)));
+    const by0 = Math.max(y0, Math.min(...esquinas.map((q) => q.y)));
+    const bx1 = Math.min(x1, Math.max(...esquinas.map((q) => q.x)));
+    const by1 = Math.min(y1, Math.max(...esquinas.map((q) => q.y)));
     if (bx1 - bx0 < 12 || by1 - by0 < 12) {
       setAviso("El recorte quedó muy chiquito. Probá con una vuelta más grande.");
       return;
@@ -419,16 +553,18 @@ export default function Lienzo({
     for (let k = 2; k < pts.length; k += 2) g.lineTo(pts[k], pts[k + 1]);
     g.closePath();
     g.clip();
-    g.drawImage(im, e.x, e.y, e.w, e.h);
+    g.translate(m.cx, m.cy);
+    g.rotate(m.rot);
+    g.drawImage(im, -m.w / 2, -m.h / 2, m.w, m.h);
 
     try {
       const src = c.toDataURL("image/png");
       const recorte = await cargarImagen(src);
       imagenes.current.set(src, recorte);
       guardarHistorial();
-      elementos.current.splice(i, 1);
-      elementos.current.push({ t: "img", src, x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0 });
-      sel.current = elementos.current.length - 1;
+      // El recorte queda en el mismo lugar (y la misma capa) que la foto
+      elementos.current[i] = { t: "img", src, x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0 };
+      sel.current = i;
       setHerr("mover");
       dibujar();
       refrescar();
@@ -494,7 +630,7 @@ export default function Lienzo({
   }
 
   const boton = (activo: boolean) =>
-    `flex flex-col items-center justify-center gap-1 min-w-14 h-14 px-2 rounded-xl text-[11px] transition-colors ${
+    `flex flex-col items-center justify-center gap-1 min-w-14 h-14 px-2 rounded-xl text-[11px] transition-colors disabled:opacity-30 ${
       activo ? "bg-tinta text-papel" : "bg-white text-tinta hover:bg-tinta/10"
     }`;
 
@@ -538,9 +674,17 @@ export default function Lienzo({
           <Undo2 size={20} /> Deshacer
         </button>
         {estadoUI.haySeleccion && (
-          <button type="button" className={boton(false)} onClick={borrarSeleccion}>
-            <Trash2 size={20} /> Quitar
-          </button>
+          <>
+            <button type="button" className={boton(false)} onClick={() => moverCapa(1)} disabled={!estadoUI.puedeAdelante}>
+              <BringToFront size={20} /> Adelante
+            </button>
+            <button type="button" className={boton(false)} onClick={() => moverCapa(-1)} disabled={!estadoUI.puedeAtras}>
+              <SendToBack size={20} /> Atrás
+            </button>
+            <button type="button" className={boton(false)} onClick={borrarSeleccion}>
+              <Trash2 size={20} /> Quitar
+            </button>
+          </>
         )}
         <input
           ref={archivoRef}
@@ -643,7 +787,7 @@ export default function Lienzo({
         />
         <p className="mt-2 text-[11px] text-tinta/40 text-center">
           {herr === "mover"
-            ? "Tocá algo para moverlo. El cuadradito verde de la esquina lo agranda o achica."
+            ? "Tocá algo para moverlo. El cuadradito verde de la esquina lo agranda o achica; el círculo de arriba lo gira."
             : herr === "goma"
               ? "Tocá un trazo, una foto o un texto para sacarlo."
               : herr === "tijera"

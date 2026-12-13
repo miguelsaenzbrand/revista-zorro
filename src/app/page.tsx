@@ -94,7 +94,7 @@ export default function Portada() {
       <div className="fixed bottom-6 right-6 opacity-20 hidden md:block pointer-events-none">
         <div className="flex items-center gap-4 border border-white/20 px-4 py-2 bg-[#050505]">
           <Eye size={12} />
-          <span className="text-[8px] uppercase tracking-[0.4em]">Digital Journal / No. 00</span>
+          <span className="text-[8px] uppercase tracking-[0.4em]">Revista Patagónica / No. 00</span>
         </div>
       </div>
 

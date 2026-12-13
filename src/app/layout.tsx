@@ -20,7 +20,7 @@ const instrumentSerif = Instrument_Serif({
 });
 
 export const metadata: Metadata = {
-  title: "ZORRO | Digital Journal",
+  title: "ZORRO | Revista Patagónica",
   description: "Una revista editorial sobre exploración, territorio y naturaleza en la Patagonia y el mundo.",
   keywords: ["Revista", "Zorro", "Patagonia", "Exploración", "Naturaleza", "Fotografía"],
 };

@@ -25,8 +25,8 @@ export type Credito = { autor: string; url: string };
 /** Las partes de un dibujo o collage, para poder reabrirlo y seguir editándolo. */
 export type ElementoEscena =
   | { t: "trazo"; color: string; ancho: number; pts: number[] }
-  | { t: "img"; src: string; x: number; y: number; w: number; h: number }
-  | { t: "txt"; texto: string; x: number; y: number; tam: number; color: string };
+  | { t: "img"; src: string; x: number; y: number; w: number; h: number; rot?: number }
+  | { t: "txt"; texto: string; x: number; y: number; tam: number; color: string; rot?: number };
 export type Escena = { fondo: string; elementos: ElementoEscena[] };
 
 export type Pieza = {

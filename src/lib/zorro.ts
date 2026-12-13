@@ -27,7 +27,8 @@ export type ElementoEscena =
   | { t: "trazo"; color: string; ancho: number; pts: number[] }
   | { t: "img"; src: string; x: number; y: number; w: number; h: number; rot?: number }
   | { t: "txt"; texto: string; x: number; y: number; tam: number; color: string; rot?: number };
-export type Escena = { fondo: string; elementos: ElementoEscena[] };
+export type Orientacion = "vertical" | "horizontal";
+export type Escena = { fondo: string; elementos: ElementoEscena[]; orientacion?: Orientacion };
 
 export type Pieza = {
   id: string;

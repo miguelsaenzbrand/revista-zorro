@@ -1,15 +1,18 @@
 "use client";
 
-import { BringToFront, Eraser, Globe, ImagePlus, Move, Pencil, Scissors, SendToBack, Trash2, Type, Undo2 } from "lucide-react";
+import { BringToFront, Eraser, RectangleHorizontal, RectangleVertical, Globe, ImagePlus, Move, Pencil, Scissors, SendToBack, Trash2, Type, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import { achicarImagen, cargarImagen, urlImagen, type Credito, type Escena, type ElementoEscena } from "@/lib/zorro";
+import { achicarImagen, cargarImagen, urlImagen, type Credito, type Escena, type ElementoEscena, type Orientacion } from "@/lib/zorro";
 import BuscadorFotos from "./BuscadorFotos";
 
 // Lienzo para dibujar y hacer collage. Todo se dibuja en una hoja fija de
 // 1200 × 1500 (4:5) que se achica para entrar en la pantalla.
 
-const W = 1200;
-const H = 1500;
+// Hoja vertical u horizontal (siempre 4:5)
+const HOJAS: Record<Orientacion, { W: number; H: number }> = {
+  vertical: { W: 1200, H: 1500 },
+  horizontal: { W: 1500, H: 1200 },
+};
 const MANIJA = 44;
 
 type Elemento = ElementoEscena;
@@ -60,7 +63,7 @@ function aHoja(m: Marco, lx: number, ly: number) {
 }
 
 /** Que nada se pierda afuera del papel: el centro siempre queda adentro. */
-function limitar<T extends Img | Txt>(ctx: CanvasRenderingContext2D, e: T): T {
+function limitar<T extends Img | Txt>(ctx: CanvasRenderingContext2D, e: T, W: number, H: number): T {
   const b = caja(ctx, e);
   const M = 60;
   const cx = Math.min(W - M, Math.max(M, b.x + b.w / 2));
@@ -109,6 +112,8 @@ export default function Lienzo({
   const [color, setColor] = useState(COLORES[0]);
   const [ancho, setAncho] = useState(ANCHOS[1]);
   const [fondo, setFondo] = useState(inicial?.escena?.fondo ?? FONDOS[0]);
+  const [orientacion, setOrientacion] = useState<Orientacion>(inicial?.escena?.orientacion ?? "vertical");
+  const { W, H } = HOJAS[orientacion];
   const [panel, setPanel] = useState<null | "web" | "texto">(modo === "collage" && !inicial ? "web" : null);
   const [textoNuevo, setTextoNuevo] = useState("");
   const [aviso, setAviso] = useState<string | null>(null);
@@ -138,7 +143,7 @@ export default function Lienzo({
     const r = canvasRef.current?.getBoundingClientRect();
     const f = r && r.width ? W / r.width : 1;
     return Math.max(MANIJA, 30 * f);
-  }, []);
+  }, [W]);
 
   const dibujar = useCallback(
     (conSeleccion = true) => {
@@ -240,7 +245,7 @@ export default function Lienzo({
         g.restore();
       }
     },
-    [fondo, tamManija],
+    [fondo, tamManija, W, H],
   );
 
   useEffect(() => {
@@ -258,6 +263,7 @@ export default function Lienzo({
         const redondo = (n: number) => Math.round(n * 10) / 10;
         const escena: Escena = {
           fondo,
+          orientacion,
           elementos: elementos.current.map((e) => (e.t === "trazo" ? { ...e, pts: e.pts.map(redondo) } : { ...e })),
         };
         return { imagen: blob, escena };
@@ -265,7 +271,7 @@ export default function Lienzo({
         dibujar();
       }
     },
-    [dibujar, fondo],
+    [dibujar, fondo, orientacion],
   );
 
   // Al editar: cargar las fotos de lo guardado. Si no se guardaron sus partes
@@ -279,7 +285,7 @@ export default function Lienzo({
     }
     // Lo que haya quedado afuera del papel en otra versión, vuelve adentro
     const g = ctx();
-    elementos.current = elementos.current.map((e) => (e.t === "trazo" ? e : limitar(g, e)));
+    elementos.current = elementos.current.map((e) => (e.t === "trazo" ? e : limitar(g, e, W, H)));
     elementos.current.forEach((e, i) => {
       if (e.t !== "img") return;
       traerImagen(e.src)
@@ -415,6 +421,15 @@ export default function Lienzo({
     refrescar();
   }
 
+  /** Cambia la hoja de vertical a horizontal (o al revés). Todo queda adentro. */
+  function cambiarOrientacion(o: Orientacion) {
+    if (o === orientacion) return;
+    const d = HOJAS[o];
+    const g = ctx();
+    elementos.current = elementos.current.map((e) => (e.t === "trazo" ? e : limitar(g, e, d.W, d.H)));
+    setOrientacion(o);
+  }
+
   /** Lleva lo elegido un lugar más adelante (+1) o más atrás (-1). */
   function moverCapa(dir: 1 | -1) {
     const i = sel.current;
@@ -456,7 +471,7 @@ export default function Lienzo({
     const c = ctx();
     let nuevo: Img | Txt;
     if (g.modo === "arrastrar") {
-      nuevo = limitar(c, { ...e, x: p.x - g.dx, y: p.y - g.dy });
+      nuevo = limitar(c, { ...e, x: p.x - g.dx, y: p.y - g.dy }, W, H);
     } else if (g.modo === "escalar") {
       const f = Math.hypot(p.x - g.cx, p.y - g.cy) / g.d0;
       if (e.t === "img") {
@@ -729,6 +744,25 @@ export default function Lienzo({
           </div>
         )}
         <div className="flex gap-1.5 items-center">
+          hoja
+          <button
+            type="button"
+            aria-label="Hoja vertical"
+            onClick={() => cambiarOrientacion("vertical")}
+            className={`w-9 h-9 rounded-lg flex items-center justify-center ${orientacion === "vertical" ? "bg-tinta text-papel" : "hover:bg-tinta/10 text-tinta"}`}
+          >
+            <RectangleVertical size={20} />
+          </button>
+          <button
+            type="button"
+            aria-label="Hoja horizontal"
+            onClick={() => cambiarOrientacion("horizontal")}
+            className={`w-9 h-9 rounded-lg flex items-center justify-center ${orientacion === "horizontal" ? "bg-tinta text-papel" : "hover:bg-tinta/10 text-tinta"}`}
+          >
+            <RectangleHorizontal size={20} />
+          </button>
+        </div>
+        <div className="flex gap-1.5 items-center">
           fondo
           {FONDOS.map((f) => (
             <button
@@ -771,7 +805,7 @@ export default function Lienzo({
       {cargando && <p className="text-sm text-tinta/60">Pegando la foto en la hoja…</p>}
       {aviso && <p className="text-sm text-[#E91E8C]">{aviso}</p>}
 
-      <div className="mx-auto max-w-[min(100%,calc((100dvh-220px)*0.8))]">
+      <div className="mx-auto" style={{ maxWidth: `min(100%, calc((100dvh - 220px) * ${W / H}))` }}>
         <canvas
           ref={canvasRef}
           width={W}
